@@ -32,6 +32,27 @@ TEST_CASE("mutex 裸锁保护临界区") {
     CHECK(counter == 10000);
 }
 
+// 博客 ch06/01：try_lock 拿不到立刻返回 false，不阻塞；
+// 持锁期间别的线程 try_lock 必然失败（伪失败是允许而非必然，只能断言这个方向）
+TEST_CASE("mutex try_lock 的拿到与拿不到") {
+    std::mutex mtx;
+
+    // 无人持有时 try_lock 成功（本线程随后解锁，恢复初始状态）
+    CHECK(mtx.try_lock());
+    mtx.unlock();
+
+    // 已持有时，另一个线程的 try_lock 必然返回 false，且不会被阻塞住
+    mtx.lock();
+    std::atomic<bool> other_done{false};
+    std::thread t([&] {
+        CHECK_FALSE(mtx.try_lock());
+        other_done.store(true, std::memory_order_release);
+    });
+    t.join();
+    mtx.unlock();
+    CHECK(other_done.load(std::memory_order_acquire));
+}
+
 // ============================================================
 // 2. lock_guard — RAII 锁包装器
 // ============================================================
