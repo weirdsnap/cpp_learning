@@ -2,7 +2,7 @@
 // 1. mutex — 裸锁
 // 2. lock_guard — RAII 锁包装器
 // 3. unique_lock — 可移动、可延迟加锁的 RAII 封装
-// 4. 三者选择策略
+// 4. scoped_lock (C++17) — 同时锁定多个 mutex
 // 5. std::atomic — 原子操作
 // 6. std::atomic 内存序
 // 7. 数据竞争
@@ -16,25 +16,42 @@
 #include <chrono>
 #include <cassert>
 
+#include "raw_mutex_counter.hpp"
+
 // ============================================================
 // 1. mutex — 裸锁
 // ============================================================
 
-int shared_counter = 0;
-std::mutex g_mutex;
+int no_mutex() {
+    RawMutexCounter rm;
+    
+    auto worker = [&]() {
+        rm.unsafe_increment(10000);
+    };
 
-void unsafe_increment(int n) {
-    for (int i = 0; i < n; ++i) {
-        ++shared_counter;  // 数据竞争！
-    }
+    std::thread t1(worker);
+    std::thread t2(worker);
+
+    t1.join();
+    t2.join();
+
+    return rm.get_counter();
 }
 
-void safe_increment_raw_mutex(int n) {
-    for (int i = 0; i < n; ++i) {
-        g_mutex.lock();
-        ++shared_counter;
-        g_mutex.unlock();
-    }
+int raw_mutex() {
+    RawMutexCounter rm;
+    
+    auto worker = [&]() {
+        rm.safe_increment(10000);
+    };
+
+    std::thread t1(worker);
+    std::thread t2(worker);
+
+    t1.join();
+    t2.join();
+
+    return rm.get_counter();
 }
 
 // ============================================================
@@ -196,20 +213,12 @@ void demo_mutex() {
     std::cout << "=== 1. mutex — 裸锁 ===\n";
 
     // 不安全版本：数据竞争
-    shared_counter = 0;
-    std::thread t1(unsafe_increment, 10000);
-    std::thread t2(unsafe_increment, 10000);
-    t1.join();
-    t2.join();
-    std::cout << "  unsafe (expect 20000, may be less): " << shared_counter << "\n";
+    
+    std::cout << "  unsafe (expect 20000, may be less): " << no_mutex() << "\n";
 
     // 安全版本：使用 mutex
-    shared_counter = 0;
-    std::thread t3(safe_increment_raw_mutex, 10000);
-    std::thread t4(safe_increment_raw_mutex, 10000);
-    t3.join();
-    t4.join();
-    std::cout << "  safe with mutex (expect 20000): " << shared_counter << "\n";
+    
+    std::cout << "  safe with mutex (expect 20000): " << raw_mutex() << "\n";
 }
 
 void demo_lock_guard() {

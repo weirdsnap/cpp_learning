@@ -7,10 +7,10 @@ TARGETS = basic_sync.out basic_sync_test.out
 
 all: $(TARGETS)
 
-basic_sync.out: basic_sync.cpp
+basic_sync.out: basic_sync.cpp raw_mutex_counter.hpp
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
-basic_sync_test.out: basic_sync_test.cpp
+basic_sync_test.out: basic_sync_test.cpp raw_mutex_counter.hpp
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
 test: basic_sync_test.out

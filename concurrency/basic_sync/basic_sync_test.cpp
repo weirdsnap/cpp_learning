@@ -8,50 +8,80 @@
 #include <chrono>
 #include <vector>
 
+#include "raw_mutex_counter.hpp"
+
 // ============================================================
 // 1. mutex — 裸锁
 // ============================================================
 
 TEST_CASE("mutex 裸锁保护临界区") {
-    int counter = 0;
-    std::mutex mtx;
 
+    // 裸锁计数器
+    RawMutexCounter rc;
+    // 使用安全的增加方法，先加锁然后操作共享变量然后解锁
     auto worker = [&](int n) {
-        for (int i = 0; i < n; ++i) {
-            mtx.lock();
-            ++counter;
-            mtx.unlock();
-        }
+        rc.safe_increment(n);
     };
-
+    // 开两个线程
     std::thread t1(worker, 5000);
     std::thread t2(worker, 5000);
+    // 等两个线程结束
     t1.join();
     t2.join();
 
-    CHECK(counter == 10000);
+    CHECK(rc.get_counter() == 10000);
 }
 
-// 博客 ch06/01：try_lock 拿不到立刻返回 false，不阻塞；
-// 持锁期间别的线程 try_lock 必然失败（伪失败是允许而非必然，只能断言这个方向）
-TEST_CASE("mutex try_lock 的拿到与拿不到") {
-    std::mutex mtx;
+TEST_CASE("try_lock 获取不到立即失败退出") {
+    RawMutexCounter rc;
+    // 当前线程手动拿锁
+    rc._lock();
 
-    // 无人持有时 try_lock 成功（本线程随后解锁，恢复初始状态）
-    CHECK(mtx.try_lock());
-    mtx.unlock();
+    // 另一个线程来try
+    auto worker = [&](int n) {
+        rc.safe_try_increment(n);
+    };
+    std::thread t1(worker, 5000);
+    t1.join();
 
-    // 已持有时，另一个线程的 try_lock 必然返回 false，且不会被阻塞住
-    mtx.lock();
-    std::atomic<bool> other_done{false};
-    std::thread t([&] {
-        CHECK_FALSE(mtx.try_lock());
-        other_done.store(true, std::memory_order_release);
-    });
-    t.join();
-    mtx.unlock();
-    CHECK(other_done.load(std::memory_order_acquire));
+    // 由于当前线程持有锁，预期另一个线程无法成功，5000次全部失败
+    CHECK(rc.get_failed() == 5000);
+
+    // 当前线程手动释放
+    rc._unlock();
 }
+
+TEST_CASE("try_lock 乐观尝试者") {
+    RawMutexCounter rc;
+    auto lock_worker = [&](int n) {
+        rc.safe_increment(n);
+    };
+    auto try_worker = [&](int n) {
+        rc.safe_try_increment(n);
+    };
+    // 开四个线程
+    std::thread t1(lock_worker, 5000);
+    std::thread t2(try_worker, 5000);
+    std::thread t3(lock_worker, 5000);
+    std::thread t4(try_worker, 5000);
+    // 等四个线程结束
+    t1.join();
+    t2.join();
+    t3.join();
+    t4.join();
+    // 乐观尝试失败次数和计数成功次数之和，与总数预期一致
+    // try 失败后依然可以记录failed次数
+    CHECK(rc.get_failed() + rc.get_counter() == 20000);
+    int success = rc.get_counter();
+
+    // try 成功拿到锁
+    std::thread t5(try_worker, 5000);
+    t5.join();
+    CHECK(rc.get_counter() == success + 5000);
+
+}
+
+
 
 // ============================================================
 // 2. lock_guard — RAII 锁包装器
@@ -127,6 +157,66 @@ TEST_CASE("unique_lock 延迟加锁") {
     CHECK_FALSE(lock.owns_lock());
     lock.lock();
     CHECK(lock.owns_lock());
+}
+
+// ch06-03 常规写法
+TEST_CASE("持锁期间其他线程 try_lock 全部失败，且不阻塞") {
+    std::mutex mtx;
+    mtx.lock();  // 主线程持锁
+
+    std::atomic<int> winners{0};
+    std::vector<std::thread> pool;
+    for (int i = 0; i < 4; ++i) {
+        pool.emplace_back([&] {
+            std::unique_lock<std::mutex> lk(mtx, std::try_to_lock);
+            if (lk.owns_lock()) ++winners;  // 理论上不会发生；拿到也要靠 RAII 放掉
+        });
+    }
+    for (auto& t : pool) t.join();
+
+    mtx.unlock();
+    CHECK(winners.load() == 0);
+}
+
+// cv
+// 选举套路：抢到锁的那个线程才干活，抢不到的直接走人（不等待、不重试）
+TEST_CASE("try_to_lock 选举：只有一个执行者") {
+    std::mutex mtx;
+    std::atomic<int> do_work{0};
+
+    {
+        std::unique_lock<std::mutex> master(mtx, std::try_to_lock);
+        REQUIRE(master.owns_lock());  // 主线程先抢到，扮演"已经在刷新的那个"
+
+        std::vector<std::thread> pool;
+        for (int i = 0; i < 4; ++i) {
+            pool.emplace_back([&] {
+                std::unique_lock<std::mutex> lk(mtx, std::try_to_lock);
+                if (lk.owns_lock()) ++do_work;  // 抢不到就放弃
+            });
+        }
+        for (auto& t : pool) t.join();
+    }
+
+    CHECK(do_work.load() == 0);
+}
+
+// try_lock_for
+// 有超时需求就用 timed_mutex，别自旋重试
+TEST_CASE("timed_mutex try_lock_for 超时即放弃") {
+    std::timed_mutex mtx;
+    mtx.lock();
+
+    std::atomic<bool> got{true};
+    std::thread t([&] {
+        std::unique_lock<std::timed_mutex> lk(mtx, std::defer_lock);
+        got.store(lk.try_lock_for(std::chrono::milliseconds(50)),
+                  std::memory_order_relaxed);
+    });
+    t.join();
+
+    mtx.unlock();
+    CHECK_FALSE(got.load());
 }
 
 // ============================================================
