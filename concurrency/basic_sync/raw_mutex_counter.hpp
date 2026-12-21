@@ -1,7 +1,7 @@
 #pragma once
 #include <mutex>
 
-// 验证 ch06 并发与内存模型相关主题
+// 验证 ch06 并发与内存模型相关主题，裸锁操作
 
 class RawMutexCounter {
     // 裸锁支持的计数器，用以验证和演示对比相关使用方法
@@ -27,9 +27,9 @@ public:
     void safe_increment(int n) {
         // 线程安全
         for (int i = 0; i < n; ++i) {
-            m.lock();
-            ++shared_counter;
-            m.unlock();
+            m.lock();  // 直接使用mutex的lock函数
+            ++shared_counter;  // 临界区
+            m.unlock();  // 手动解锁，异常不安全，提前退出也可能忘记解锁
         }
     }
 
@@ -39,7 +39,7 @@ public:
         for (int i = 0; i < n; ++i) {
             if (m.try_lock()) {
                 ++shared_counter;
-                m.unlock();
+                m.unlock();  // 手动解锁，异常不安全，提前退出也可能忘记解锁
             }
             else {
                 failed++;

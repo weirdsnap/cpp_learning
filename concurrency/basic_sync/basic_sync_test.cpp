@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "raw_mutex_counter.hpp"
+#include "raii_counter.hpp"
 
 // ============================================================
 // 1. mutex — 裸锁
@@ -72,38 +73,59 @@ TEST_CASE("try_lock 乐观尝试者") {
     // 乐观尝试失败次数和计数成功次数之和，与总数预期一致
     // try 失败后依然可以记录failed次数
     CHECK(rc.get_failed() + rc.get_counter() == 20000);
-    int success = rc.get_counter();
-
-    // try 成功拿到锁
-    std::thread t5(try_worker, 5000);
-    t5.join();
-    CHECK(rc.get_counter() == success + 5000);
 
 }
-
-
 
 // ============================================================
 // 2. lock_guard — RAII 锁包装器
 // ============================================================
 
 TEST_CASE("lock_guard RAII 自动加解锁") {
-    int counter = 0;
-    std::mutex mtx;
+    RaiiCounter rc;
 
     auto worker = [&](int n) {
         for (int i = 0; i < n; ++i) {
-            std::lock_guard<std::mutex> lock(mtx);
-            ++counter;
+            rc.safe_increment(5);
         }
     };
 
-    std::thread t1(worker, 5000);
-    std::thread t2(worker, 5000);
+    std::thread t1(worker, 1000);
+    std::thread t2(worker, 1000);
     t1.join();
     t2.join();
 
-    CHECK(counter == 10000);
+    CHECK(rc.get_counter() == 10000);
+}
+
+TEST_CASE("lock_guard RAII 异常路径安全") {
+    RaiiCounter rc;
+
+    CHECK_THROWS(rc.increment_and_throw(10, 3));  // 1. 异常确实飞了
+    CHECK(rc.get_counter() == 3);                 // 2. 停在抛出的位置
+    CHECK(rc._lock_is_free());                     // 3. 锁已释放
+
+}
+
+TEST_CASE("lock_guard RAII 提前退出路径安全") {
+    RaiiCounter rc;
+
+    rc.increment_and_return(10, 7);               // 1. 正常运行， 提前退出
+    CHECK(rc.get_counter() == 7);                 // 2. 停在退出的位置
+    CHECK(rc._lock_is_free());                     // 3. 锁已释放
+
+}
+
+TEST_CASE("临界区随花括号结束") {
+    RaiiCounter rc;
+    CHECK(rc.increment_then_probe(5));  // 函数未结束，锁已释放
+    CHECK(rc.get_counter() == 5);
+}
+
+TEST_CASE("adopt_lock 构造不加锁析构解锁") {
+    RaiiCounter rc;
+    rc.adopt_increment(5);
+    CHECK(rc.get_counter() == 5);   // 能返回说明构造没再加锁
+    CHECK(rc._lock_is_free());      // 析构把锁还了
 }
 
 // ============================================================

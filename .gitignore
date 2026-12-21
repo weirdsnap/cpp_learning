@@ -55,3 +55,6 @@ compile_commands.json
 
 # vcpkg
 vcpkg_installed/
+
+# agent 工具产物
+.vs-agent/
